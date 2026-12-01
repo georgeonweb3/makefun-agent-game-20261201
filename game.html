@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>MOON MUNCH — built from one prompt</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #070812; height: 100%; overflow: hidden; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: #070812; touch-action: none; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 14px; text-align: center;
+    color: #9aa3c7; font-size: 13px; letter-spacing: .12em; text-transform: uppercase;
+    pointer-events: none; user-select: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="540" height="960"></canvas></div>
+<div id="hint">tap or space to hop rings &nbsp;·&nbsp; munch stars &nbsp;·&nbsp; dodge junk</div>
+<script>
+"use strict";
+// MOON MUNCH — written from one prompt:
+// "Build a tiny orbit game: a hungry moon hops between orbit rings to munch
+//  stars, dodge space junk, 3 lives, 60 seconds, faster over time."
+// One button. The moon never stops orbiting; you only choose its ring.
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+const CX = W / 2, CY = 500;
+const RINGS = [92, 152, 212];
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";
+
+// Small seeded RNG so demo captures and tests are reproducible.
+let seed = Number(params.get("seed") || "20261201") >>> 0;
+function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+function pick(arr) { return arr[Math.floor(rnd() * arr.length)]; }
+
+const STAR_COLORS = ["#ffe600", "#00e5ff", "#ff8ac2", "#9dff57"];
+let state = "ready"; // ready | playing | over
+let angle = -Math.PI / 2;
+let ring = 1, ringFrom = 1, hopT = 1; // hop animation 0..1
+let items = []; // {ring, ang, kind: star|junk, color, born}
+let score = 0, lives = 3, timeLeft = 60, frame = 0, elapsed = 0;
+let spawnTimer = 0, flash = 0, munchPop = 0, best = 0, overReason = "";
+let starsBg = [];
+for (let i = 0; i < 90; i++) starsBg.push({ x: rnd() * W, y: rnd() * H, r: rnd() * 1.6 + 0.4, tw: rnd() * 6.28 });
+
+function speed() { return 0.011 + Math.min(0.014, elapsed * 0.00035); } // rad/frame
+function spawnEvery() { return Math.max(34, 74 - Math.floor(elapsed * 1.1)); } // frames
+
+function spawnItem() {
+  const r = Math.floor(rnd() * 3);
+  const junk = rnd() < 0.34;
+  // Place ahead of the moon so every spawn is reachable, never on top of it.
+  const ahead = angle + 1.4 + rnd() * 3.4;
+  items.push({ ring: r, ang: ahead % (Math.PI * 2), kind: junk ? "junk" : "star",
+               color: pick(STAR_COLORS), born: frame, spin: rnd() * 6.28 });
+}
+
+function reset() {
+  items = []; score = 0; lives = 3; timeLeft = 60; frame = 0; elapsed = 0;
+  angle = -Math.PI / 2; ring = 1; ringFrom = 1; hopT = 1;
+  spawnTimer = 30; flash = 0; munchPop = 0; overReason = "";
+  seed = Number(params.get("seed") || "20261201") >>> 0;
+}
+function startGame() {
+  reset(); state = "playing";
+  document.getElementById("hint").style.display = "none";
+}
+function gameOver(reason) {
+  state = "over"; overReason = reason;
+  if (score > best) best = score;
+}
+function hop(dir) {
+  if (state !== "playing") return;
+  const next = Math.max(0, Math.min(2, ring + dir));
+  if (next === ring) return;
+  ringFrom = ring; ring = next; hopT = 0;
+}
+function hopCycle() { // tap / space: hop outward, wrap inward at the edge
+  if (state !== "playing") return;
+  ringFrom = ring; ring = (ring + 1) % 3; hopT = 0;
+}
+function moonRadius() {
+  const a = RINGS[ringFrom], b = RINGS[ring];
+  const t = hopT >= 1 ? 1 : 1 - Math.pow(1 - hopT, 3);
+  return a + (b - a) * t;
+}
+function angDist(a, b) {
+  let d = Math.abs(a - b) % (Math.PI * 2);
+  return d > Math.PI ? Math.PI * 2 - d : d;
+}
+
+// Demo autopilot: the moon travels toward increasing angle, so judge every
+// item by its ahead-distance (how far the moon must travel to meet it).
+// Flee junk arriving soon on our ring; otherwise commit to the star that
+// arrives soonest and hop early enough for the hop to finish before impact.
+function aheadOf(a) { return ((a - angle) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2); }
+function autopilot() {
+  if (hopT < 1) return;
+  let soonestStar = null, soonestAhead = 1e9;
+  for (const it of items) {
+    const ahead = aheadOf(it.ang);
+    if (it.kind === "junk" && it.ring === ring && ahead < 0.7) {
+      hop(ring === 2 ? -1 : 1);
+      return;
+    }
+    if (it.kind === "star" && ahead > 0.05 && ahead < soonestAhead) {
+      soonestAhead = ahead; soonestStar = it;
+    }
+  }
+  if (soonestStar && soonestStar.ring !== ring && soonestAhead < 1.5) {
+    hop(soonestStar.ring > ring ? 1 : -1);
+  }
+}
+
+function update() {
+  frame++;
+  if (flash > 0) flash--;
+  if (munchPop > 0) munchPop--;
+  if (hopT < 1) hopT = Math.min(1, hopT + 0.14);
+  if (state === "over") {
+    angle += speed() * 0.4;
+    if (DEMO && frame % 150 === 0) startGame();
+    return;
+  }
+  if (state !== "playing") { angle += 0.004; return; }
+  elapsed += 1 / 60;
+  timeLeft = Math.max(0, 60 - elapsed);
+  angle = (angle + speed()) % (Math.PI * 2);
+  if (DEMO) autopilot();
+  spawnTimer--;
+  if (spawnTimer <= 0) { spawnItem(); spawnTimer = spawnEvery(); }
+  // Items drift slowly against the orbit so meetings keep happening.
+  for (const it of items) it.ang = (it.ang - 0.0022 + Math.PI * 2) % (Math.PI * 2);
+  const mr = moonRadius();
+  items = items.filter(it => {
+    const near = angDist(it.ang, angle) < 0.16 && Math.abs(RINGS[it.ring] - mr) < 26;
+    if (!near) return frame - it.born < 60 * 14;
+    if (it.kind === "star") { score += 10; munchPop = 12; }
+    else { lives -= 1; flash = 16; if (lives <= 0) gameOver("junk"); }
+    return false;
+  });
+  if (timeLeft <= 0 && state === "playing") gameOver("time");
+}
+
+function drawStar(x, y, r, color, spin) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(spin);
+  ctx.fillStyle = color; ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 0 ? r : r * 0.45;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+  }
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function drawJunk(x, y, spin) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(spin);
+  ctx.fillStyle = "#8a8fa3"; ctx.fillRect(-13, -8, 26, 16);
+  ctx.fillStyle = "#5b6074"; ctx.fillRect(-22, -4, 8, 8); ctx.fillRect(14, -4, 8, 8);
+  ctx.strokeStyle = "#ff5252"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-8, -8); ctx.lineTo(8, 8); ctx.moveTo(8, -8); ctx.lineTo(-8, 8); ctx.stroke();
+  ctx.restore();
+}
+function drawMoon(x, y) {
+  const r = 24 + (munchPop > 0 ? 4 : 0);
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = "#f4f1de"; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#ddd6b8"; ctx.beginPath(); ctx.arc(-8, -6, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(9, 8, 4, 0, Math.PI * 2); ctx.fill();
+  // Mouth opens toward travel direction; chomps when a star lands.
+  const open = munchPop > 0 ? 0.9 : 0.35 + 0.15 * Math.sin(frame * 0.3);
+  ctx.fillStyle = "#070812"; ctx.beginPath();
+  ctx.moveTo(4, 0); ctx.arc(4, 0, r * 0.72, -open, open); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#070812"; ctx.beginPath(); ctx.arc(-4, -9, 3.2, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function draw() {
+  ctx.fillStyle = flash > 0 ? "#2a0d18" : "#070812";
+  ctx.fillRect(0, 0, W, H);
+  for (const s of starsBg) {
+    ctx.globalAlpha = 0.35 + 0.3 * Math.sin(frame * 0.05 + s.tw);
+    ctx.fillStyle = "#cfd6ff"; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // HUD
+  ctx.textAlign = "left"; ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 44px 'Segoe UI', sans-serif";
+  ctx.fillText("SCORE " + score, 28, 62);
+  ctx.textAlign = "right"; ctx.fillStyle = timeLeft <= 10 && state === "playing" ? "#ff5252" : "#ffe600";
+  ctx.fillText(Math.ceil(timeLeft) + "s", W - 28, 62);
+  ctx.textAlign = "left"; ctx.font = "30px 'Segoe UI', sans-serif";
+  ctx.fillStyle = "#ff8ac2";
+  ctx.fillText("♥".repeat(Math.max(0, lives)), 28, 104);
+  ctx.fillStyle = "#9aa3c7"; ctx.font = "20px 'Segoe UI', sans-serif";
+  ctx.textAlign = "right"; ctx.fillText("BEST " + best, W - 28, 104);
+  // Orbit rings
+  for (let i = 0; i < 3; i++) {
+    ctx.strokeStyle = i === ring ? "rgba(0,229,255,0.85)" : "rgba(90,100,150,0.45)";
+    ctx.lineWidth = i === ring ? 4 : 2;
+    ctx.beginPath(); ctx.arc(CX, CY, RINGS[i], 0, Math.PI * 2); ctx.stroke();
+  }
+  // Planet
+  const g = ctx.createRadialGradient(CX - 18, CY - 18, 8, CX, CY, 58);
+  g.addColorStop(0, "#7c9dff"); g.addColorStop(1, "#2b3a8f");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(CX, CY, 54, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#57e6a9"; ctx.beginPath(); ctx.arc(CX - 16, CY + 6, 13, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(CX + 18, CY - 14, 9, 0, Math.PI * 2); ctx.fill();
+  // Items
+  for (const it of items) {
+    const x = CX + Math.cos(it.ang) * RINGS[it.ring];
+    const y = CY + Math.sin(it.ang) * RINGS[it.ring];
+    if (it.kind === "star") drawStar(x, y, 16, it.color, it.spin + frame * 0.03);
+    else drawJunk(x, y, it.spin + frame * 0.02);
+  }
+  // Moon
+  const mr = moonRadius();
+  drawMoon(CX + Math.cos(angle) * mr, CY + Math.sin(angle) * mr);
+  // Title + state screens
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffffff"; ctx.font = "bold 40px 'Segoe UI', sans-serif";
+  ctx.fillText("MOON MUNCH", CX, 168);
+  ctx.font = "21px 'Segoe UI', sans-serif"; ctx.fillStyle = "#9aa3c7";
+  ctx.fillText("hop rings · munch stars · dodge junk", CX, 200);
+  if (state === "ready") {
+    ctx.fillStyle = "#ffe600"; ctx.font = "bold 34px 'Segoe UI', sans-serif";
+    ctx.fillText("TAP OR PRESS SPACE", CX, 810);
+    ctx.font = "22px 'Segoe UI', sans-serif"; ctx.fillStyle = "#cfd6ff";
+    ctx.fillText("60 seconds · 3 lives · stars +10", CX, 848);
+  }
+  if (state === "over") {
+    ctx.fillStyle = "rgba(7,8,18,0.72)"; ctx.fillRect(0, 300, W, 300);
+    ctx.fillStyle = "#ffffff"; ctx.font = "bold 54px 'Segoe UI', sans-serif";
+    ctx.fillText("GAME OVER", CX, 400);
+    ctx.font = "28px 'Segoe UI', sans-serif"; ctx.fillStyle = "#ffe600";
+    ctx.fillText(overReason === "time" ? "time up — the moon is full" : "junked out", CX, 448);
+    ctx.fillStyle = "#ffffff"; ctx.font = "bold 40px 'Segoe UI', sans-serif";
+    ctx.fillText("SCORE " + score, CX, 506);
+    ctx.font = "24px 'Segoe UI', sans-serif"; ctx.fillStyle = "#00ff9d";
+    ctx.fillText("TAP TO MUNCH AGAIN", CX, 556);
+  }
+  if (munchPop > 0) {
+    ctx.fillStyle = "#ffe600"; ctx.font = "bold 30px 'Segoe UI', sans-serif";
+    ctx.fillText("+10", CX + Math.cos(angle) * mr, CY + Math.sin(angle) * mr - 44);
+  }
+}
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+// Input: space/tap hops a ring; arrows/W/S hop in/out; R restarts.
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" || e.code === "Enter") {
+    e.preventDefault();
+    if (state === "playing") hopCycle(); else startGame();
+  } else if (e.code === "ArrowUp" || e.code === "KeyW") { e.preventDefault(); hop(1); }
+  else if (e.code === "ArrowDown" || e.code === "KeyS") { e.preventDefault(); hop(-1); }
+  else if (e.code === "KeyR") startGame();
+});
+canvas.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  if (state === "playing") hopCycle(); else startGame();
+});
+canvas.addEventListener("touchstart", e => e.preventDefault(), { passive: false });
+
+reset();
+if (DEMO) startGame();
+loop();
+</script>
+</body>
+</html>
