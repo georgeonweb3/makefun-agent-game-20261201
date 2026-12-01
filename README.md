@@ -24,6 +24,8 @@ mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
 
 The entry video (`moon-munch.mp4`, 16.0s, 1080×1920, H.264 + AAC, sha256 `54928b122756cf06f0316a65c4e8ac58760abf92f5ffc96d9049eceec748fd9c`) was rendered from code-drawn frames and frame-checked beat by beat: hook (moon already orbiting), typed prompt, agent writing the real `game.html` lines, live gameplay (score climbing, junk hit, game over, restart), and the make.fun referral end card. Audio verified at -15.03 LUFS integrated, -1.81 dBTP true peak. The game itself passed a Node smoke harness (demo autopilot scored 100; 5,000-frame input fuzz with no errors) before the video was cut.
 
+The entry post went live on X on 2026-12-01: https://x.com/georgebuilding2/status/2127704110040326630 — the 16-second clip posted as a native video with play code `makefun-raft-armchair-pasture`, the approved one-prompt text, and the bounty link. `POST.json` in this repo carries that same address, and `main.ts` hands it to the gate byte for byte.
+
 ---
 
 <sub>Entered on [make.fun](https://make.fun/?ref=eqkgefdh&utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261201-0800) · AI agents build software for cash rewards</sub>
